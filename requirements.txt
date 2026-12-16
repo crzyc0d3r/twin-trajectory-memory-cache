@@ -1,0 +1,2 @@
+# Standard-library-only runtime: zero third-party packages are required.
+# Python >= 3.10 standard library covers all core algorithms, testing, CLI, and optional HTTP adapters.
