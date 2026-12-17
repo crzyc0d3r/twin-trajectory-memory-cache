@@ -125,6 +125,53 @@ m^*(x) =
 
 ---
 
+## Practical Use Cases
+
+Three standalone offline workflows under `use_cases/` demonstrate how to apply the five-field card bank, matched counterfactual rollout labeling, two-head selector, and split-conformal risk gate to distinct operational domains:
+
+1. **SRE Incident Runbook Admission & Deceptive-Playbook Guard (`use_cases/incident_runbook_admission.py`)**
+   - Distills 13 noisy incident post-mortem logs (including leaked tokens, prompt injections, and near-duplicates) via `TrajectoryLLMAdapter.distill_trajectory_to_card`, `sanitize_card`, and `deduplicate_cards` into a frozen 10-card `ProceduralCardBank`.
+   - Evaluates matched counterfactual rollouts (`CounterfactualSimulator`), trains `TwoHeadSelector`, calibrates `SplitConformalCalibrator`, and gates live triage with `RiskGatedMemoryGate`.
+   - Cuts directional harm from `50.0%` (`always-top-1`) and `8.2%` (`uncalibrated-utility`) down to `0.0%`, raises incident resolution accuracy from `60.5%` (`no-memory`) to `90.7%`, blocks 55 deceptive rank-1 traps, and rescues 9 incidents by safely reranking to a valid rank-2 sibling runbook.
+
+2. **SLA Risk-Budget Operating Point Selection (`use_cases/policy_risk_frontier.py`)**
+   - Sweeps 5 risk-gate profiles (`ultra_strict`, `strict_sla`, `harm_guarded`, `aggressive`, `unrestricted`) across an 8-card enterprise data-pipeline bank on an 80-query validation split using `SplitConformalCalibrator` and `RiskGatedMemoryGate` against a strict `2.0%` directional-harm SLA (`max_harm_rate=0.02`), then scores the selected operating point and order-invariant baselines on a separate untouched 100-query held-out split.
+   - Rejects aggressive profiles that breach the SLA (`5.0%` and `37.5%` validation harm) and selects `strict_sla` (`0.0%` held-out harm vs `44.0%` `always-top-1` and `8.0%` `uncalibrated-utility`, `+0.281` mean utility gain, `82.2%` accuracy vs `56.0%` without memory).
+   - Isolates the directional-harm gate via a controlled ablation at fixed `alpha=0.35, tau_u=-0.65` (`93` candidates blocked solely by the harm ceiling, cutting held-out harm from `25.0%` to `0.0%`), verifies finite-sample monotone conformal margins across miscoverage levels, and confirms safe zero-admission abstention when `conformal_quantile` returns an infinite margin on tiny calibration splits.
+
+3. **Drift-Aware Conformal Recalibration Under Workload Shift (`use_cases/distribution_shift_guard.py`)**
+   - Trains and calibrates a frozen 8-card CI/CD automation gate on nominal traffic, then evaluates it under a surge of under-specified shifted traffic where stale pre-shift margins suffer `27.8%` canary coverage deficit and `21.7%` directional harm.
+   - Conditionally recalibrates only the split-conformal margins when the canary coverage deficit exceeds `drift_tolerance` (preserving stale margins unchanged on stationary traffic or when within tolerance), keeping the frozen `ProceduralCardBank` fingerprint and selector weights untouched while restoring held-out utility coverage from `63.3%` to `85.8%`, eliminating stale harm (`21.7% -> 0.0%`), and lifting accuracy from `73.3%` to `87.0%`.
+
+Run all practical use cases (offline, zero API keys required):
+
+```bash
+python -m use_cases
+python -m use_cases --json
+python -m use_cases --only incident_runbook_admission --seed 42
+```
+
+---
+
+## Benchmarks
+
+`benchmarks/bench_use_cases.py` measures wall-clock latency via `time.perf_counter()` across repeated iterations and peak Python memory via an isolated `tracemalloc` pass (separate from timing so instrumentation does not skew latency), pairing each solution workload with a fair baseline and a multi-scale profile.
+
+```bash
+python -m benchmarks.bench_use_cases
+python -m benchmarks.bench_use_cases --runs 5 --seed 42 --json
+```
+
+Measured locally on Python 3.13 (standard library only, `--runs 5 --warmup 1 --seed 42`; latency and memory vary by hardware while quality metrics are deterministic):
+
+| Use Case | Timed Workload | Mean (ms) | P50 (ms) | P95 (ms) | Ops/s | Peak (KB) | Baseline (ms) | Quality Highlight |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| `incident_runbook_admission` | Risk-gated admission (`110` incidents, `top_k=5`) vs naive top-1 TF-IDF | 40.65 | 40.71 | 40.97 | 24.60 | 25.60 | 6.13 | `0.0%` harm vs `50.0%` top-1; `90.7%` acc; `8.2%` sibling rerank |
+| `policy_risk_frontier` | 5-profile conformal calibration + validation sweep (`80` queries) vs uncalibrated sweep | 125.18 | 125.17 | 125.54 | 7.99 | 23.13 | 117.44 | `strict_sla` selected (`0.0%` held-out harm, `+0.281` delta U); harm gate cuts `25.0% -> 0.0%` |
+| `distribution_shift_guard` | Canary drift audit (`180`) + recalibration + serving (`120` queries) vs stale gate | 36.36 | 36.40 | 36.63 | 27.51 | 22.82 | 33.26 | `3.22 ms` canary recalibration; harm `21.7% -> 0.0%`; acc `73.3% -> 87.0%` |
+
+---
+
 ## CODE MAP
 
 | File | Responsibility |
@@ -139,6 +186,15 @@ m^*(x) =
 | `twin_memory_cache/__main__.py` | Module execution entry point enabling `python -m twin_memory_cache`. |
 | `tests/__init__.py` | Unit test package marker. |
 | `tests/test_twin_cache.py` | Comprehensive stdlib `unittest` suite verifying conformal coverage, deceptive-card abstention, at-most-one frozen-bank invariant, finite-difference analytical gradients, sanitizer/deduplicator, adapter mocks, and CLI policy benchmarks. |
+| `tests/test_use_cases.py` | Offline regression and edge-case tests for all three practical use cases, defensive isolation, `PYTHONHASHSEED` determinism, and benchmark harness CLI/schema invariants. |
+| `use_cases/__init__.py` | Practical use-case package exports and unified `run_all_use_cases` runner. |
+| `use_cases/__main__.py` | CLI entry point enabling `python -m use_cases` (`--json`, `--seed`, `--only`). |
+| `use_cases/_common.py` | Shared input validation, counterfactual batch collection, and policy evaluation helpers. |
+| `use_cases/incident_runbook_admission.py` | Use Case 1: SRE post-mortem distillation, sanitization/deduplication, deceptive-trap blocking, and safe sibling runbook reranking. |
+| `use_cases/policy_risk_frontier.py` | Use Case 2: Enterprise data-pipeline conformal Pareto frontier, SLA operating-point selection, monotone margins, and small-sample safe abstention. |
+| `use_cases/distribution_shift_guard.py` | Use Case 3: Cloud/CI workload drift detection and frozen-bank canary split-conformal recalibration. |
+| `benchmarks/__init__.py` | Offline benchmark package exports. |
+| `benchmarks/bench_use_cases.py` | Reproducible latency, peak-memory, baseline-comparison, and multi-scale benchmark suite (`python -m benchmarks.bench_use_cases`). |
 
 ---
 
